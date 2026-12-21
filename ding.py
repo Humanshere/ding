@@ -23,8 +23,7 @@ def find_repo(cwd):
 
     return find_repo(parent)
 
-
-def add_file(args):
+def hash_content(content):
     cwd=os.getcwd()
     repo_dir=find_repo(cwd)
     if repo_dir is not None:
@@ -33,8 +32,6 @@ def add_file(args):
         print("initialize repo first")
         return
 
-    with open(args.filename,'rb')as inp:
-            content=inp.read()
     hash=hashlib.sha1(content).hexdigest()
     compressed=zstandard.compress(content)
 
@@ -44,6 +41,14 @@ def add_file(args):
 
     print(hash)
 
+def hash_object(args):
+    hash_content(args.content.encode("utf-8"))
+
+def add_file(args):
+    with open(args.filename,'rb')as inp:
+            content=inp.read()
+
+    hash_content(content)
 
 
 
@@ -56,6 +61,10 @@ init_parser.set_defaults(func=init_repo)
 add_parser=subparsers.add_parser("add",help='add a file to objects')
 add_parser.add_argument('filename', type=str,help='Name of the file to be added')
 add_parser.set_defaults(func=add_file)
+
+hash_object_parser=subparsers.add_parser("hash-object",help='hash content to objects')
+hash_object_parser.add_argument('content', type=str,help='content to be added')
+hash_object_parser.set_defaults(func=hash_object)
 
 args=parser.parse_args()
 
