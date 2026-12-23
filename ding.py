@@ -1,6 +1,5 @@
 import argparse
 import hashlib
-from operator import index
 import os
 import zstandard
 import json
@@ -17,6 +16,9 @@ def init_repo(args):
         os.mkdir(refs_dir)
         heads_dir=os.path.join(refs_dir,"heads")
         os.mkdir(heads_dir)
+        HEAD_pointer=os.path.join(".ding","HEAD")
+        with open(HEAD_pointer,"w") as head:
+            head.write("ref: refs/heads/main")
         print(".ding created!")
     except FileExistsError:
         print("Directory already exists.")
@@ -41,9 +43,11 @@ def hash_content(content):
         return
 
     hash=hashlib.sha1(content).hexdigest()
+    hash_file=os.path.join(object_dir,hash)
+    if os.path.exists(hash_file):
+        return hash
     compressed=zstandard.compress(content)
 
-    hash_file=os.path.join(object_dir,hash)
     with open(hash_file,"wb") as out:
         out.write(compressed)
 
@@ -89,12 +93,42 @@ def commit_changes(args):
         print("initialize repo first")
         return
 
+    HEAD_pointer=os.path.join(repo_dir,"HEAD")
+    with open(HEAD_pointer,"r") as head:
+        branch=head.read()
+
+    branch_file=os.path.join(repo_dir,branch[5:])
+
+    parent_commit=None
+    if(os.path.exists(branch_file)):
+        with open(branch_file,'r') as bf:
+            parent_commit=bf.read()
+    if not os.path.exists(index_file):
+        print("stage files first!")
+        return
+
     with open(index_file,"rb") as inf:
         index_content=inf.read()
 
-    hash=hash_content(index_content)
 
-    commit=args.message+'\n'+hash
+    hash=hashlib.sha1(index_content).hexdigest()
+    object_dir=os.path.join(repo_dir,"objects")
+    hash_file=os.path.join(object_dir,hash)
+    if os.path.exists(hash_file):
+        print("Nothing staged to commit")
+        return
+    else:
+        hash=hash_content(index_content)
+
+    if parent_commit:
+        commit="parent "+ parent_commit+'\n' +args.message+'\n'+hash
+    else:
+        commit=args.message+'\n'+hash
+    commit_hash=hash_content(commit.encode("utf-8"))
+
+    if commit_hash is not None:
+        with open(branch_file,'w') as bf:
+            bf.write(commit_hash)
 
 parser=argparse.ArgumentParser(description='A simple vcs project')
 subparsers=parser.add_subparsers(dest="command",help='Available commands')
