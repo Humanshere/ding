@@ -6,7 +6,7 @@ import json
 
 
 
-# Creates an empty repo folder and objects subfolder
+# Creates an empty repo folder and subfolders
 def init_repo(args):
     try:
         os.mkdir(".ding")
@@ -23,6 +23,7 @@ def init_repo(args):
     except FileExistsError:
         print("Directory already exists.")
 
+#recursively finds .ding
 def find_repo(cwd):
     repo=os.path.join(cwd,".ding")
     parent=os.path.dirname(cwd)
@@ -33,6 +34,7 @@ def find_repo(cwd):
 
     return find_repo(parent)
 
+#stores whatever is passed as an object
 def hash_content(content):
     cwd=os.getcwd()
     repo_dir=find_repo(cwd)
@@ -54,9 +56,11 @@ def hash_content(content):
     print(hash)
     return hash
 
+#cli wrapper for hash content
 def hash_object(args):
     hash_content(args.content.encode("utf-8"))
 
+#hash file and add to index
 def add_file(args):
     with open(args.filename,'rb')as inp:
             content=inp.read()
@@ -71,6 +75,7 @@ def add_file(args):
 
     hash=hash_content(content)
 
+    #load index and add/update it with relative path
     index_content={}
 
     if(os.path.exists(index_file)):
@@ -84,6 +89,7 @@ def add_file(args):
     with open(index_file,"w",encoding="utf-8") as inf:
         json.dump(index_content,inf,indent=4)
 
+#create a commit(hash the index and hash a pointer to that index in head branch)
 def commit_changes(args):
     cwd=os.getcwd()
     repo_dir=find_repo(cwd)
@@ -93,6 +99,7 @@ def commit_changes(args):
         print("initialize repo first")
         return
 
+    #get parent commit of head branch
     HEAD_pointer=os.path.join(repo_dir,"HEAD")
     with open(HEAD_pointer,"r") as head:
         branch=head.read()
@@ -103,6 +110,7 @@ def commit_changes(args):
     if(os.path.exists(branch_file)):
         with open(branch_file,'r') as bf:
             parent_commit=bf.read()
+
     if not os.path.exists(index_file):
         print("stage files first!")
         return
@@ -110,16 +118,20 @@ def commit_changes(args):
     with open(index_file,"rb") as inf:
         index_content=inf.read()
 
-
+    #hash current index and check if any changes stages
     hash=hashlib.sha1(index_content).hexdigest()
-    object_dir=os.path.join(repo_dir,"objects")
-    hash_file=os.path.join(object_dir,hash)
-    if os.path.exists(hash_file):
-        print("Nothing staged to commit")
-        return
-    else:
-        hash=hash_content(index_content)
+    p_content = None
 
+    if parent_commit:
+        p_content = fetch_content(parent_commit)
+        if p_content is not None:
+            p_content=p_content.decode('utf-8')
+            p_index=p_content.splitlines()[-1]
+            if hash==p_index:
+                print("Nothing staged!")
+                return
+
+    #hash commmit file and write it's hash in the head branch
     if parent_commit:
         commit="parent "+ parent_commit+'\n' +args.message+'\n'+hash
     else:
@@ -130,6 +142,35 @@ def commit_changes(args):
         with open(branch_file,'w') as bf:
             bf.write(commit_hash)
 
+#decompress and return content of hash if exists
+def fetch_content(hash):
+    cwd=os.getcwd()
+    repo_dir=find_repo(cwd)
+    if repo_dir is not None:
+        object_dir=os.path.join(repo_dir,"objects")
+    else:
+        print("initialize repo first")
+        return
+
+    filename=os.path.join(object_dir,hash)
+
+    if not os.path.exists(filename):
+        print("Object does not exist")
+        return None
+    with open(filename,'rb') as f:
+        compressed=f.read()
+
+    content=zstandard.decompress(compressed)
+
+    return content
+
+#cli wrapper for fetch content
+def cat_file(args):
+    content=fetch_content(args.hash)
+    if content is not None:
+        print(content.decode('utf-8'))
+
+#cli parser
 parser=argparse.ArgumentParser(description='A simple vcs project')
 subparsers=parser.add_subparsers(dest="command",help='Available commands')
 
@@ -141,12 +182,16 @@ add_parser.add_argument('filename', type=str,help='Name of the file to be added'
 add_parser.set_defaults(func=add_file)
 
 commit_parser=subparsers.add_parser("commit",help='commit changes')
-commit_parser.add_argument('message', type=str,help='message to go with commit')
+commit_parser.add_argument('-m','--message', type=str,required=True,help='message to go with commit')
 commit_parser.set_defaults(func=commit_changes)
 
 hash_object_parser=subparsers.add_parser("hash-object",help='hash content to objects')
 hash_object_parser.add_argument('content', type=str,help='content to be added')
 hash_object_parser.set_defaults(func=hash_object)
+
+cat_file_parser=subparsers.add_parser("cat-file",help='print contents from hash')
+cat_file_parser.add_argument('hash', type=str,help='hash for the content to fetch')
+cat_file_parser.set_defaults(func=cat_file)
 
 args=parser.parse_args()
 
