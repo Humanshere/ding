@@ -47,6 +47,7 @@ def hash_content(content):
     hash=hashlib.sha1(content).hexdigest()
     hash_file=os.path.join(object_dir,hash)
     if os.path.exists(hash_file):
+        print(hash)
         return hash
     compressed=zstandard.compress(content)
 
@@ -119,24 +120,34 @@ def commit_changes(args):
         index_content=inf.read()
 
     #hash current index and check if any changes stages
-    hash=hashlib.sha1(index_content).hexdigest()
+    tree_hash = hash_content(index_content)
     p_content = None
 
     if parent_commit:
         p_content = fetch_content(parent_commit)
         if p_content is not None:
-            p_content=p_content.decode('utf-8')
-            p_index=p_content.splitlines()[-1]
-            if hash==p_index:
+            p_commit = json.loads(p_content.decode("utf-8"))
+            p_index = p_commit["tree"]
+            if tree_hash==p_index:
                 print("Nothing staged!")
                 return
 
     #hash commmit file and write it's hash in the head branch
     if parent_commit:
-        commit="parent "+ parent_commit+'\n' +args.message+'\n'+hash
+        commit = {
+            "parent": parent_commit,
+            "message": args.message,
+            "tree": tree_hash
+        }
     else:
-        commit=args.message+'\n'+hash
-    commit_hash=hash_content(commit.encode("utf-8"))
+        commit = {
+            "message": args.message,
+            "tree": tree_hash
+        }
+
+    commit_hash = hash_content(
+        json.dumps(commit, sort_keys=True).encode("utf-8")
+    )
 
     if commit_hash is not None:
         with open(branch_file,'w') as bf:
@@ -170,6 +181,63 @@ def cat_file(args):
     if content is not None:
         print(content.decode('utf-8'))
 
+def branch(args):
+    cwd=os.getcwd()
+    repo_dir=find_repo(cwd)
+    if repo_dir is None:
+        print("initialize repo first")
+        return
+    HEAD_pointer=os.path.join(repo_dir,"HEAD")
+    with open(HEAD_pointer,"w") as head:
+        head.write("ref: refs/heads/"+args.branch_name)
+
+def checkout(args):
+    cwd=os.getcwd()
+    repo_dir=find_repo(cwd)
+    if repo_dir is None:
+        print("initialize repo first")
+        return
+
+    refs_dir=os.path.join(".ding","refs")
+    heads_dir=os.path.join(refs_dir,"heads")
+    branch_file=os.path.join(heads_dir,args.branch_name)
+    if not os.path.exists(branch_file):
+        print("branch does not exist")
+        return
+    HEAD_pointer=os.path.join(".ding","HEAD")
+    with open(HEAD_pointer,"w") as head:
+        head.write("ref: refs/heads/"+args.branch_name)
+    with open(branch_file,"r") as bf:
+        commit_hash=bf.read()
+
+    commit_content=fetch_content(commit_hash)
+    if not commit_content:
+        return
+
+    commit=json.loads(commit_content.decode('utf-8'))
+    tree_hash=commit["tree"]
+    index_content=fetch_content(tree_hash)
+
+    if not index_content:
+        return
+
+    index_content=json.loads(index_content.decode('utf-8'))
+
+    for filename in index_content.keys():
+        file_hash=index_content[filename]
+        file_content=fetch_content(file_hash)
+        if not file_content:
+            return
+        file_content=file_content.decode()
+        with open(filename,'w') as f:
+            f.write(file_content)
+
+    index_file=os.path.join(repo_dir,"index.json")
+    with open(index_file,"w",encoding="utf-8") as inf:
+        json.dump(index_content,inf,indent=4)
+
+
+
 #cli parser
 parser=argparse.ArgumentParser(description='A simple vcs project')
 subparsers=parser.add_subparsers(dest="command",help='Available commands')
@@ -192,6 +260,14 @@ hash_object_parser.set_defaults(func=hash_object)
 cat_file_parser=subparsers.add_parser("cat-file",help='print contents from hash')
 cat_file_parser.add_argument('hash', type=str,help='hash for the content to fetch')
 cat_file_parser.set_defaults(func=cat_file)
+
+branch_parser=subparsers.add_parser("branch",help='create a branch')
+branch_parser.add_argument('branch_name', type=str,help='name of the branch to be created')
+branch_parser.set_defaults(func=branch)
+
+checkout_parser=subparsers.add_parser("checkout",help='switch to a branch')
+checkout_parser.add_argument('branch_name', type=str,help='branch to be switched to')
+checkout_parser.set_defaults(func=checkout)
 
 args=parser.parse_args()
 
