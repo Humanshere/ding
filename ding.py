@@ -188,8 +188,18 @@ def branch(args):
         print("initialize repo first")
         return
     HEAD_pointer=os.path.join(repo_dir,"HEAD")
+    with open(HEAD_pointer,"r") as head:
+        curr_branch=head.read()[5:]
     with open(HEAD_pointer,"w") as head:
         head.write("ref: refs/heads/"+args.branch_name)
+    refs_dir=os.path.join(repo_dir,"refs")
+    heads_dir=os.path.join(refs_dir,"heads")
+    branch_file=os.path.join(heads_dir,args.branch_name)
+    curr_branchfile=os.path.join(repo_dir,curr_branch)
+    with open(curr_branchfile,'r') as cb:
+        commit_hash=cb.read()
+    with open(branch_file,'w') as bf:
+        bf.write(commit_hash)
 
 def checkout(args):
     cwd=os.getcwd()
@@ -198,7 +208,7 @@ def checkout(args):
         print("initialize repo first")
         return
 
-    refs_dir=os.path.join(".ding","refs")
+    refs_dir=os.path.join(repo_dir,"refs")
     heads_dir=os.path.join(refs_dir,"heads")
     branch_file=os.path.join(heads_dir,args.branch_name)
     if not os.path.exists(branch_file):
