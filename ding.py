@@ -88,7 +88,7 @@ def add_file(args):
     index_content[filepath]=hash
 
     with open(index_file,"w",encoding="utf-8") as inf:
-        json.dump(index_content,inf,indent=4)
+        json.dump(index_content,inf,indent=4,sort_keys=True)
 
 #create a commit(hash the index and hash a pointer to that index in head branch)
 def commit_changes(args):
@@ -190,8 +190,7 @@ def branch(args):
     HEAD_pointer=os.path.join(repo_dir,"HEAD")
     with open(HEAD_pointer,"r") as head:
         curr_branch=head.read()[5:]
-    with open(HEAD_pointer,"w") as head:
-        head.write("ref: refs/heads/"+args.branch_name)
+
     refs_dir=os.path.join(repo_dir,"refs")
     heads_dir=os.path.join(refs_dir,"heads")
     branch_file=os.path.join(heads_dir,args.branch_name)
@@ -214,9 +213,7 @@ def checkout(args):
     if not os.path.exists(branch_file):
         print("branch does not exist")
         return
-    HEAD_pointer=os.path.join(".ding","HEAD")
-    with open(HEAD_pointer,"w") as head:
-        head.write("ref: refs/heads/"+args.branch_name)
+    HEAD_pointer=os.path.join(repo_dir,"HEAD")
     with open(branch_file,"r") as bf:
         commit_hash=bf.read()
 
@@ -232,21 +229,44 @@ def checkout(args):
         return
 
     index_content=json.loads(index_content.decode('utf-8'))
+    repo_root=os.path.dirname(repo_dir)
 
-    for filename in index_content.keys():
+
+    for filename in index_content:
         file_hash=index_content[filename]
         file_content=fetch_content(file_hash)
-        if not file_content:
+        if file_content is None:
             return
-        file_content=file_content.decode()
-        with open(filename,'w') as f:
+        filepath=os.path.join(repo_root,filename)
+        file_parent=os.path.dirname(filepath)
+        os.makedirs(file_parent,exist_ok=True)
+        with open(filepath,'wb') as f:
             f.write(file_content)
 
+    files = [os.path.relpath(f, repo_root) for f in list_files_scandir(repo_root)]
+    for file in files:
+        if file not in index_content:
+            os.remove(os.path.join(repo_root,file))
     index_file=os.path.join(repo_dir,"index.json")
     with open(index_file,"w",encoding="utf-8") as inf:
-        json.dump(index_content,inf,indent=4)
+        json.dump(index_content,inf,indent=4,sort_keys=True)
+
+    with open(HEAD_pointer,"w") as head:
+        head.write("ref: refs/heads/"+args.branch_name)
 
 
+def list_files_scandir(path='.'):
+    repo_dir=find_repo(os.getcwd())
+    if repo_dir is None:
+        return []
+    files=[]
+    with os.scandir(path) as entries:
+        for entry in entries:
+            if entry.is_file():
+                files.append(entry.path)
+            elif entry.is_dir() and os.path.abspath(entry.path) != os.path.abspath(repo_dir):
+                files.extend(list_files_scandir(entry.path))
+    return files
 
 #cli parser
 parser=argparse.ArgumentParser(description='A simple vcs project')
