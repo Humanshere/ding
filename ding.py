@@ -1,10 +1,11 @@
 import argparse
+from datetime import datetime
 import hashlib
 import os
-import zstandard
+import compression.zstd as zstd
 import json
 
-
+cwd=os.getcwd()
 
 # Creates an empty repo folder and subfolders
 def init_repo(args):
@@ -38,7 +39,6 @@ def find_repo(cwd):
 
 #stores whatever is passed as an object
 def hash_content(content):
-    cwd=os.getcwd()
     repo_dir=find_repo(cwd)
     if repo_dir is not None:
         object_dir=os.path.join(repo_dir,"objects")
@@ -51,7 +51,7 @@ def hash_content(content):
     if os.path.exists(hash_file):
         print(hash)
         return hash
-    compressed=zstandard.compress(content)
+    compressed=zstd.compress(content)
 
     with open(hash_file,"wb") as out:
         out.write(compressed)
@@ -65,7 +65,6 @@ def hash_object(args):
 
 #hash file and add to index
 def add_file(args):
-    cwd=os.getcwd()
     repo_dir=find_repo(cwd)
     if repo_dir is None:
         print("initialize repo first")
@@ -98,7 +97,6 @@ def add_file(args):
 
 #create a commit(hash the index and hash a pointer to that index in head branch)
 def commit_changes(args):
-    cwd=os.getcwd()
     repo_dir=find_repo(cwd)
     if repo_dir is not None:
         index_file=os.path.join(repo_dir,"index.json")
@@ -141,13 +139,18 @@ def commit_changes(args):
     #hash commmit file and write it's hash in the head branch
     if parent_commit:
         commit = {
+            "author": "To be implemented",
             "parent": [parent_commit],
             "message": args.message,
-            "tree": tree_hash
+            "time": datetime.now().isoformat(),
+            "tree": tree_hash,
         }
     else:
         commit = {
+            "author": "To be implemented",
+            "parent": [],
             "message": args.message,
+            "time": datetime.now().isoformat(),
             "tree": tree_hash
         }
 
@@ -163,7 +166,7 @@ def commit_changes(args):
 def fetch_content(hash):
     if not hash:
         return None
-    cwd=os.getcwd()
+
     repo_dir=find_repo(cwd)
     if repo_dir is not None:
         object_dir=os.path.join(repo_dir,"objects")
@@ -179,7 +182,7 @@ def fetch_content(hash):
     with open(filename,'rb') as f:
         compressed=f.read()
 
-    content=zstandard.decompress(compressed)
+    content=zstd.decompress(compressed)
 
     return content
 
@@ -191,7 +194,6 @@ def cat_file(args):
 
 #creates a branch
 def branch(args):
-    cwd=os.getcwd()
     repo_dir=find_repo(cwd)
     if repo_dir is None:
         print("initialize repo first")
@@ -219,7 +221,6 @@ def branch(args):
         bf.write(commit_hash)
 
 def checkout(args):
-    cwd=os.getcwd()
     repo_dir=find_repo(cwd)
     if repo_dir is None:
         print("initialize repo first")
@@ -323,7 +324,7 @@ def checkout(args):
                 f.write(file_content)
         if (filename in realtime_current) and (filename in tracked_current) and (filename not in tracked_target) and (realtime_index_content[filename]==current_index_content[filename]):
             os.remove(os.path.join(repo_root,filename))
-        if ((filename not in realtime_current) and (filename in tracked_target)):
+        if ((filename not in realtime_current) and (filename not in tracked_current) and (filename in tracked_target)):
             file_hash=index_content[filename]
             file_content=fetch_content(file_hash)
             if file_content is None:
@@ -341,6 +342,38 @@ def checkout(args):
 
     with open(HEAD_pointer,"w") as head:
         head.write("ref: refs/heads/"+args.branch_name)
+
+def log(args):
+    repo_dir=find_repo(cwd)
+    if repo_dir is None:
+        print("initialize repo first")
+        return
+    HEAD_pointer=os.path.join(repo_dir,"HEAD")
+    with open(HEAD_pointer,'r')as head:
+        branch_file=head.read()[5:]
+
+    branch_file=os.path.join(repo_dir,branch_file)
+
+    with open(branch_file, 'r') as bf:
+        parent_commit=[bf.read()]
+
+    if not parent_commit:
+        print("No commits yet")
+
+    while parent_commit:
+        for p in parent_commit:
+            commit_content=fetch_content(p)
+
+            if commit_content is None:
+                return
+
+            commit_content=json.loads(commit_content.decode())
+            # for key in commit_content:
+            for entry in commit_content:
+                print(entry+" : ",end='')
+                print(commit_content[entry])
+            print()
+            parent_commit=commit_content["parent"]
 
 
 def list_files_scandir(path='.', repo_dir=None, repo_root=None):
@@ -397,6 +430,10 @@ branch_parser.set_defaults(func=branch)
 checkout_parser=subparsers.add_parser("checkout",help='switch to a branch')
 checkout_parser.add_argument('branch_name', type=str,help='branch to be switched to')
 checkout_parser.set_defaults(func=checkout)
+
+log_parser=subparsers.add_parser("log",help='show commit logs')
+log_parser.set_defaults(func=log)
+
 
 args=parser.parse_args()
 
