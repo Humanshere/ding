@@ -68,20 +68,14 @@ def hash_object(args):
     hash_content(args.content.encode("utf-8"))
 
 #hash file and add to index
-def add_file(args):
+def add_file(filename):
     repo_dir=require_repo()
     if repo_dir is None:
         return
     index_file=os.path.join(repo_dir,"index.json")
     repo_root=os.path.dirname(repo_dir)
-    if not is_ancestor(repo_root,args.filename) or is_ancestor(repo_dir,args.filename) or os.path.abspath(args.filename)==os.path.abspath(repo_dir):
-        print("file outside repo")
-        return
-    if not os.path.isfile(args.filename):
-        print("file does not exist or is a directory")
-        return
 
-    with open(args.filename,'rb')as inp:
+    with open(filename,'rb')as inp:
             content=inp.read()
     hash=hash_content(content)
 
@@ -92,11 +86,36 @@ def add_file(args):
         with open(index_file,"r") as inf:
             index_content=json.load(inf)
 
-    filepath=os.path.relpath(os.path.abspath(args.filename), start=repo_root)
+    filepath=os.path.relpath(os.path.abspath(filename), start=repo_root)
     index_content[filepath]=hash
 
     with open(index_file,"w",encoding="utf-8") as inf:
         json.dump(index_content,inf,indent=4,sort_keys=True)
+
+def add_folder(path):
+    repo_dir=require_repo()
+    if repo_dir is None:
+        return
+    repo_root=os.path.dirname(repo_dir)
+    files = list_files_scandir(path, repo_dir=repo_dir, repo_root=repo_root)
+    for filename in files:
+        add_file(filename)
+
+def add(args):
+    repo_dir=require_repo()
+    if repo_dir is None:
+        return
+    repo_root=os.path.dirname(repo_dir)
+    if not is_ancestor(repo_root,args.filename) or is_ancestor(repo_dir,args.filename) or os.path.abspath(args.filename)==os.path.abspath(repo_dir):
+        print("file or directory outside repo")
+        return
+    if os.path.isfile(args.filename):
+        add_file(args.filename)
+    elif os.path.isdir(args.filename):
+        add_folder(args.filename)
+    else:
+        print("file does not exist")
+        return
 
 #create a commit(hash the index and hash a pointer to that index in head branch)
 def commit_changes(args):
@@ -437,7 +456,7 @@ def is_ancestor(parent, child):
     parent = os.path.abspath(parent)
     child = os.path.abspath(child)
 
-    return os.path.commonpath([parent, child]) == parent and parent != child
+    return os.path.commonpath([parent, child]) == parent
 
 #cli parser
 parser=argparse.ArgumentParser(description='A simple vcs project')
@@ -448,7 +467,7 @@ init_parser.set_defaults(func=init_repo)
 
 add_parser=subparsers.add_parser("add",help='add a file to objects')
 add_parser.add_argument('filename', type=str,help='Name of the file to be added')
-add_parser.set_defaults(func=add_file)
+add_parser.set_defaults(func=add)
 
 commit_parser=subparsers.add_parser("commit",help='commit changes')
 commit_parser.add_argument('-m','--message', type=str,required=True,help='message to go with commit')
