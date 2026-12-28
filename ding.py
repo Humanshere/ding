@@ -7,6 +7,13 @@ import json
 
 cwd=os.getcwd()
 
+def require_repo():
+    """Return the .ding directory or print an error and return None."""
+    repo_dir=find_repo(cwd)
+    if repo_dir is None:
+        print("initialize repo first")
+    return repo_dir
+
 # Creates an empty repo folder and subfolders
 def init_repo(args):
     try:
@@ -36,15 +43,12 @@ def find_repo(cwd):
         return None
 
     return find_repo(parent)
-
 #stores whatever is passed as an object
 def hash_content(content):
-    repo_dir=find_repo(cwd)
-    if repo_dir is not None:
-        object_dir=os.path.join(repo_dir,"objects")
-    else:
-        print("initialize repo first")
+    repo_dir=require_repo()
+    if repo_dir is None:
         return
+    object_dir=os.path.join(repo_dir,"objects")
 
     hash=hashlib.sha1(content).hexdigest()
     hash_file=os.path.join(object_dir,hash)
@@ -65,9 +69,8 @@ def hash_object(args):
 
 #hash file and add to index
 def add_file(args):
-    repo_dir=find_repo(cwd)
+    repo_dir=require_repo()
     if repo_dir is None:
-        print("initialize repo first")
         return
     index_file=os.path.join(repo_dir,"index.json")
     repo_root=os.path.dirname(repo_dir)
@@ -97,12 +100,10 @@ def add_file(args):
 
 #create a commit(hash the index and hash a pointer to that index in head branch)
 def commit_changes(args):
-    repo_dir=find_repo(cwd)
-    if repo_dir is not None:
-        index_file=os.path.join(repo_dir,"index.json")
-    else:
-        print("initialize repo first")
+    repo_dir=require_repo()
+    if repo_dir is None:
         return
+    index_file=os.path.join(repo_dir,"index.json")
 
     #get parent commit of head branch
     HEAD_pointer=os.path.join(repo_dir,"HEAD")
@@ -137,22 +138,13 @@ def commit_changes(args):
                 return
 
     #hash commmit file and write it's hash in the head branch
-    if parent_commit:
-        commit = {
-            "author": "To be implemented",
-            "parent": [parent_commit],
-            "message": args.message,
-            "time": datetime.now().isoformat(),
-            "tree": tree_hash,
-        }
-    else:
-        commit = {
-            "author": "To be implemented",
-            "parent": [],
-            "message": args.message,
-            "time": datetime.now().isoformat(),
-            "tree": tree_hash
-        }
+    commit = {
+        "author": "To be implemented",
+        "parent": [parent_commit] if parent_commit else [],
+        "message": args.message,
+        "time": datetime.now().isoformat(),
+        "tree": tree_hash,
+    }
 
     commit_hash = hash_content(
         json.dumps(commit, sort_keys=True).encode("utf-8")
@@ -167,12 +159,10 @@ def fetch_content(hash):
     if not hash:
         return None
 
-    repo_dir=find_repo(cwd)
-    if repo_dir is not None:
-        object_dir=os.path.join(repo_dir,"objects")
-    else:
-        print("initialize repo first")
+    repo_dir=require_repo()
+    if repo_dir is None:
         return
+    object_dir=os.path.join(repo_dir,"objects")
 
     filename=os.path.join(object_dir,hash)
 
@@ -182,9 +172,7 @@ def fetch_content(hash):
     with open(filename,'rb') as f:
         compressed=f.read()
 
-    content=zstd.decompress(compressed)
-
-    return content
+    return zstd.decompress(compressed)
 
 #cli wrapper for fetch content
 def cat_file(args):
@@ -194,16 +182,14 @@ def cat_file(args):
 
 #creates a branch
 def branch(args):
-    repo_dir=find_repo(cwd)
+    repo_dir=require_repo()
     if repo_dir is None:
-        print("initialize repo first")
         return
     HEAD_pointer=os.path.join(repo_dir,"HEAD")
     with open(HEAD_pointer,"r") as head:
         curr_branch=head.read().strip()[5:]
 
-    refs_dir=os.path.join(repo_dir,"refs")
-    heads_dir=os.path.join(refs_dir,"heads")
+    heads_dir=os.path.join(repo_dir,"refs","heads")
     branch_file=os.path.join(heads_dir,args.branch_name)
     if os.path.exists(branch_file):
         print("branch "+args.branch_name+" exists")
@@ -221,13 +207,11 @@ def branch(args):
         bf.write(commit_hash)
 
 def checkout(args):
-    repo_dir=find_repo(cwd)
+    repo_dir=require_repo()
     if repo_dir is None:
-        print("initialize repo first")
         return
 
-    refs_dir=os.path.join(repo_dir,"refs")
-    heads_dir=os.path.join(refs_dir,"heads")
+    heads_dir=os.path.join(repo_dir,"refs","heads")
     target_branch_file=os.path.join(heads_dir,args.branch_name)
     if not os.path.exists(target_branch_file):
         print("branch does not exist")
@@ -252,12 +236,12 @@ def checkout(args):
 
     commit=json.loads(commit_content.decode('utf-8'))
     tree_hash=commit["tree"]
-    index_content=fetch_content(tree_hash)
+    target_index=fetch_content(tree_hash)
 
-    if not index_content:
+    if not target_index:
         return
 
-    index_content=json.loads(index_content.decode('utf-8'))
+    target_index=json.loads(target_index.decode('utf-8'))
     repo_root=os.path.dirname(repo_dir)
 
     curr_branch_file=os.path.join(repo_dir,curr_branch[5:])
@@ -267,8 +251,7 @@ def checkout(args):
         with open(curr_branch_file,'r') as bf:
             parent_commit=bf.read().strip()
 
-    current_index_content={}
-    tracked_current=[]
+    tracked_index={}
     if parent_commit:
         p_content = fetch_content(parent_commit)
         if p_content is not None:
@@ -276,12 +259,9 @@ def checkout(args):
             p_index = p_commit["tree"]
             fetched_index=fetch_content(p_index)
             if fetched_index is not None:
-                current_index_content=json.loads(fetched_index.decode("utf-8"))
-                tracked_current=current_index_content.keys()
+                tracked_index=json.loads(fetched_index.decode("utf-8"))
 
-    realtime_index_content = list_files_scandir(repo_root, repo_dir=repo_dir, repo_root=repo_root)
-    realtime_current=realtime_index_content.keys()
-    tracked_target=index_content.keys()
+    realtime_index = list_files_scandir(repo_root, repo_dir=repo_dir, repo_root=repo_root)
 
     index_file = os.path.join(repo_dir, "index.json")
 
@@ -289,30 +269,30 @@ def checkout(args):
         with open(index_file, "r") as f:
             staged_index = json.load(f)
 
-        if staged_index != current_index_content:
+        if staged_index != tracked_index:
             print("Staged changes present. Commit or discard them first.")
             return
 
-    union = list(set().union(tracked_current, realtime_current, tracked_target))
+    union = list(set().union(tracked_index.keys(), realtime_index.keys(), target_index.keys()))
 
     for filename in union:
-        if (filename in realtime_current) and (filename in tracked_current) and (filename in tracked_target) and (realtime_index_content[filename]!=current_index_content[filename]) and (index_content[filename]!=current_index_content[filename]):
+        if (filename in realtime_index) and (filename in tracked_index) and (filename in target_index) and (realtime_index[filename]!=tracked_index[filename]) and (target_index[filename]!=tracked_index[filename]):
             print("uncommited changes in "+ filename)
             return
-        if (filename in realtime_current) and (filename in tracked_current) and (filename not in tracked_target) and (realtime_index_content[filename]!=current_index_content[filename]):
+        if (filename in realtime_index) and (filename in tracked_index) and (filename not in target_index) and (realtime_index[filename]!=tracked_index[filename]):
             print("uncommited changes in "+ filename)
             return
-        if (filename in realtime_current) and (filename not in tracked_current) and (filename in tracked_target) and (realtime_index_content[filename]!=index_content[filename]):
+        if (filename in realtime_index) and (filename not in tracked_index) and (filename in target_index) and (realtime_index[filename]!=target_index[filename]):
             print("uncommited changes in "+ filename)
             return
-        if (filename not in realtime_current and filename in tracked_current and filename in tracked_target and current_index_content[filename] != index_content[filename]):
+        if (filename not in realtime_index and filename in tracked_index and filename in target_index and tracked_index[filename] != target_index[filename]):
             print("uncommited deletion in " + filename)
             return
 
     for filename in union:
-        if (filename in realtime_current) and (filename in tracked_current) and (filename in tracked_target) and (realtime_index_content[filename]==current_index_content[filename]):
-            file_hash=index_content[filename]
-            if file_hash==realtime_index_content[filename]:
+        if (filename in realtime_index) and (filename in tracked_index) and (filename in target_index) and (realtime_index[filename]==tracked_index[filename]):
+            file_hash=target_index[filename]
+            if file_hash==realtime_index[filename]:
                 continue
             file_content=fetch_content(file_hash)
             if file_content is None:
@@ -322,10 +302,10 @@ def checkout(args):
             os.makedirs(file_parent,exist_ok=True)
             with open(filepath,'wb') as f:
                 f.write(file_content)
-        if (filename in realtime_current) and (filename in tracked_current) and (filename not in tracked_target) and (realtime_index_content[filename]==current_index_content[filename]):
+        if (filename in realtime_index) and (filename in tracked_index) and (filename not in target_index) and (realtime_index[filename]==tracked_index[filename]):
             os.remove(os.path.join(repo_root,filename))
-        if ((filename not in realtime_current) and (filename not in tracked_current) and (filename in tracked_target)):
-            file_hash=index_content[filename]
+        if ((filename not in realtime_index) and (filename not in tracked_index) and (filename in target_index)):
+            file_hash=target_index[filename]
             file_content=fetch_content(file_hash)
             if file_content is None:
                 return
@@ -338,15 +318,14 @@ def checkout(args):
 
 
     with open(index_file,"w",encoding="utf-8") as inf:
-        json.dump(index_content,inf,indent=4,sort_keys=True)
+        json.dump(target_index,inf,indent=4,sort_keys=True)
 
     with open(HEAD_pointer,"w") as head:
         head.write("ref: refs/heads/"+args.branch_name)
 
 def log(args):
-    repo_dir=find_repo(cwd)
+    repo_dir=require_repo()
     if repo_dir is None:
-        print("initialize repo first")
         return
     HEAD_pointer=os.path.join(repo_dir,"HEAD")
     with open(HEAD_pointer,'r')as head:
@@ -355,7 +334,10 @@ def log(args):
     branch_file=os.path.join(repo_dir,branch_file)
 
     with open(branch_file, 'r') as bf:
-        parent_commit=[bf.read()]
+        if bf.read()=='':
+            parent_commit=[]
+        else:
+            parent_commit=[bf.read()]
 
     if not parent_commit:
         print("No commits yet")
@@ -374,6 +356,63 @@ def log(args):
                 print(commit_content[entry])
             print()
             parent_commit=commit_content["parent"]
+
+
+def status(args):
+    repo_dir=require_repo()
+    if repo_dir is None:
+        return
+    repo_root=os.path.dirname(repo_dir)
+    HEAD_pointer=os.path.join(repo_dir,"HEAD")
+    with open(HEAD_pointer,'r')as head:
+        branch_file=head.read()[5:]
+    branch_file=os.path.join(repo_dir,branch_file)
+
+    parent_commit=None
+    if(os.path.exists(branch_file)):
+        with open(branch_file,'r') as bf:
+            parent_commit=bf.read().strip()
+
+    tracked_index={}
+    if parent_commit:
+        p_content = fetch_content(parent_commit)
+        if p_content is not None:
+            p_commit = json.loads(p_content.decode("utf-8"))
+            p_index = p_commit["tree"]
+            fetched_index=fetch_content(p_index)
+            if fetched_index is not None:
+                tracked_index=json.loads(fetched_index.decode("utf-8"))
+
+    realtime_index = list_files_scandir(repo_root, repo_dir=repo_dir, repo_root=repo_root)
+
+    index_file = os.path.join(repo_dir, "index.json")
+
+    if os.path.exists(index_file):
+        with open(index_file, "r") as f:
+            staged_index = json.load(f)
+
+        if staged_index != tracked_index:
+            union = list(set().union(tracked_index.keys(), staged_index.keys()))
+            print("Changes staged but not committed:")
+            for filename in union:
+                if ((filename in tracked_index) and (filename in staged_index) and (tracked_index[filename]!=staged_index[filename])):
+                    print("[modified] "+filename)
+                if (filename in tracked_index) and (filename not in staged_index):
+                    print("[remove] "+filename)
+                if (filename not in tracked_index) and (filename in staged_index):
+                    print("[add] "+filename)
+
+        if realtime_index!=staged_index:
+            union = list(set().union(staged_index.keys(), realtime_index))
+            print("Untracked changes:")
+            for filename in union:
+                if ((filename in staged_index) and (filename in realtime_index) and (staged_index[filename]!=realtime_index[filename])):
+                    print("[modified] "+filename)
+                if (filename in staged_index) and (filename not in realtime_index):
+                    print("[remove] "+filename)
+                if (filename not in staged_index) and (filename in realtime_index):
+                    print("[add] "+filename)
+
 
 
 def list_files_scandir(path='.', repo_dir=None, repo_root=None):
@@ -434,6 +473,8 @@ checkout_parser.set_defaults(func=checkout)
 log_parser=subparsers.add_parser("log",help='show commit logs')
 log_parser.set_defaults(func=log)
 
+status_parser=subparsers.add_parser("status",help='shows working tree status')
+status_parser.set_defaults(func=status)
 
 args=parser.parse_args()
 
