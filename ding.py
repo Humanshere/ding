@@ -433,23 +433,25 @@ def status(args):
                     print("[add] "+filename)
 
 
-
-def list_files_scandir(path='.', repo_dir=None, repo_root=None):
+def list_files_scandir(path='.', repo_dir=None, repo_root=None, ignore=None):
     if repo_dir is None:
         repo_dir=find_repo(os.getcwd())
         if repo_dir is None:
             return {}
     if repo_root is None:
         repo_root=os.path.dirname(repo_dir)
+    if ignore is None:
+        with open(os.path.join(repo_root,".dingignore"),'r')as ig:
+            ignore=[line.strip() for line in ig if line.strip()]
     files={}
     with os.scandir(path) as entries:
         for entry in entries:
-            if entry.is_file(follow_symlinks=False):
+            if entry.is_file(follow_symlinks=False) and os.path.relpath(entry.path, repo_root) not in ignore:
                 with open(entry,'rb')as en:
                     hash=hashlib.sha1(en.read()).hexdigest()
-                files[os.path.relpath(entry, repo_root)]=hash
-            elif entry.is_dir(follow_symlinks=False) and os.path.abspath(entry.path) != os.path.abspath(repo_dir):
-                files|=(list_files_scandir(entry.path, repo_dir=repo_dir, repo_root=repo_root))
+                files[os.path.relpath(entry.path, repo_root)]=hash
+            elif entry.is_dir(follow_symlinks=False) and os.path.abspath(entry.path) != os.path.abspath(repo_dir) and os.path.relpath(entry.path, repo_root) not in ignore:
+                files|=(list_files_scandir(entry.path, repo_dir=repo_dir, repo_root=repo_root,ignore=ignore))
     return files
 
 def is_ancestor(parent, child):
