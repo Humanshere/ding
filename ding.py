@@ -25,6 +25,11 @@ def require_repo():
         print("initialize repo first")
     return repo_dir
 
+def get_head_branch(repo_dir):
+    """Return the stripped ref path stored in HEAD (e.g. 'refs/heads/main')."""
+    with open(os.path.join(repo_dir,"HEAD"),"r") as head:
+        return head.read().strip()[5:]
+
 # Creates an empty repo folder and subfolders
 def init_repo(args):
     try:
@@ -167,11 +172,7 @@ def commit_changes(args):
     index_file=os.path.join(repo_dir,"index.json")
 
     #get parent commit of head branch
-    HEAD_pointer=os.path.join(repo_dir,"HEAD")
-    with open(HEAD_pointer,"r") as head:
-        branch=head.read().strip()
-
-    branch_file=os.path.join(repo_dir,branch[5:])
+    branch_file=os.path.join(repo_dir,get_head_branch(repo_dir))
 
     parent_commit=None
     if(os.path.exists(branch_file)):
@@ -241,16 +242,39 @@ def cat_file(args):
     if content is not None:
         print(content.decode('utf-8', errors='replace'))
 
+def is_valid_branch_name(branch_name, heads_dir):
+    """Reject empty names, leading slashes, '..' segments, or paths escaping heads_dir."""
+    if not branch_name or branch_name.startswith(("/", "\\")):
+        return False
+    parts=branch_name.replace("\\","/").split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return False
+    target=os.path.abspath(os.path.join(heads_dir,branch_name))
+    heads_abs=os.path.abspath(heads_dir)
+    return os.path.commonpath([heads_abs,target])==heads_abs and target!=heads_abs
+
+def prune_empty_dirs(repo_root, filepath):
+    """Remove empty parent directories up to (but not including) repo_root."""
+    repo_root_abs=os.path.abspath(repo_root)
+    parent=os.path.dirname(os.path.abspath(filepath))
+    while parent!=repo_root_abs and os.path.commonpath([repo_root_abs,parent])==repo_root_abs:
+        try:
+            os.rmdir(parent)
+        except OSError:
+            break
+        parent=os.path.dirname(parent)
+
 #creates a branch
 def branch(args):
     repo_dir=require_repo()
     if repo_dir is None:
         return
-    HEAD_pointer=os.path.join(repo_dir,"HEAD")
-    with open(HEAD_pointer,"r") as head:
-        curr_branch=head.read().strip()[5:]
+    curr_branch=get_head_branch(repo_dir)
 
     heads_dir=os.path.join(repo_dir,"refs","heads")
+    if not is_valid_branch_name(args.branch_name, heads_dir):
+        print("Invalid branch name")
+        return
     branch_file=os.path.join(heads_dir,args.branch_name)
     if os.path.exists(branch_file):
         print("branch "+args.branch_name+" exists")
@@ -273,14 +297,15 @@ def checkout(args):
         return
 
     heads_dir=os.path.join(repo_dir,"refs","heads")
+    if not is_valid_branch_name(args.branch_name, heads_dir):
+        print("Invalid branch name")
+        return
     target_branch_file=os.path.join(heads_dir,args.branch_name)
     if not os.path.exists(target_branch_file):
         print("branch does not exist")
         return
-    HEAD_pointer=os.path.join(repo_dir,"HEAD")
-    with open(HEAD_pointer,'r') as head:
-        curr_branch=head.read().strip()
-    if curr_branch=="ref: refs/heads/"+args.branch_name:
+    curr_branch=get_head_branch(repo_dir)
+    if curr_branch=="refs/heads/"+args.branch_name:
         print("Already on "+args.branch_name)
         return
 
@@ -305,7 +330,7 @@ def checkout(args):
     target_index=json.loads(target_index.decode('utf-8'))
     repo_root=os.path.dirname(repo_dir)
 
-    curr_branch_file=os.path.join(repo_dir,curr_branch[5:])
+    curr_branch_file=os.path.join(repo_dir,curr_branch)
 
     parent_commit=None
     if(os.path.exists(curr_branch_file)):
@@ -349,6 +374,18 @@ def checkout(args):
         if (filename not in realtime_index and filename in tracked_index and filename in target_index and tracked_index[filename] != target_index[filename]):
             print("uncommited deletion in " + filename)
             return
+        if (filename in realtime_index) and (filename not in tracked_index):
+            for target_file in target_index:
+                if target_file!=filename and (is_ancestor(filename,target_file) or is_ancestor(target_file,filename)):
+                    print("uncommited changes in "+ filename)
+                    return
+
+    # Remove deleted files first (and prune empty dirs) so file/directory collisions don't fail on write
+    for filename in union:
+        if (filename in realtime_index) and (filename in tracked_index) and (filename not in target_index) and (realtime_index[filename]==tracked_index[filename]):
+            filepath=to_os_path(repo_root,filename)
+            os.remove(filepath)
+            prune_empty_dirs(repo_root,filepath)
 
     for filename in union:
         if (filename in realtime_index) and (filename in tracked_index) and (filename in target_index) and (realtime_index[filename]==tracked_index[filename]):
@@ -363,8 +400,6 @@ def checkout(args):
             os.makedirs(file_parent,exist_ok=True)
             with open(filepath,'wb') as f:
                 f.write(file_content)
-        if (filename in realtime_index) and (filename in tracked_index) and (filename not in target_index) and (realtime_index[filename]==tracked_index[filename]):
-            os.remove(to_os_path(repo_root,filename))
         if ((filename not in realtime_index) and (filename not in tracked_index) and (filename in target_index)):
             file_hash=target_index[filename]
             file_content=fetch_content(file_hash)
@@ -381,21 +416,17 @@ def checkout(args):
     with open(index_file,"w",encoding="utf-8") as inf:
         json.dump(target_index,inf,indent=4,sort_keys=True)
 
-    with open(HEAD_pointer,"w") as head:
+    with open(os.path.join(repo_dir,"HEAD"),"w") as head:
         head.write("ref: refs/heads/"+args.branch_name)
 
 def log(args):
     repo_dir=require_repo()
     if repo_dir is None:
         return
-    HEAD_pointer=os.path.join(repo_dir,"HEAD")
-    with open(HEAD_pointer,'r')as head:
-        branch_file=head.read()[5:]
-
-    branch_file=os.path.join(repo_dir,branch_file)
+    branch_file=os.path.join(repo_dir,get_head_branch(repo_dir))
 
     with open(branch_file, 'r') as bf:
-        content=bf.read()
+        content=bf.read().strip()
         if content=='':
             parent_commit=[]
         else:
@@ -425,10 +456,7 @@ def status(args):
     if repo_dir is None:
         return
     repo_root=os.path.dirname(repo_dir)
-    HEAD_pointer=os.path.join(repo_dir,"HEAD")
-    with open(HEAD_pointer,'r')as head:
-        branch_file=head.read()[5:]
-    branch_file=os.path.join(repo_dir,branch_file)
+    branch_file=os.path.join(repo_dir,get_head_branch(repo_dir))
 
     parent_commit=None
     if(os.path.exists(branch_file)):
