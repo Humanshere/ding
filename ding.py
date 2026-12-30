@@ -353,10 +353,11 @@ def log(args):
     branch_file=os.path.join(repo_dir,branch_file)
 
     with open(branch_file, 'r') as bf:
-        if bf.read()=='':
+        content=bf.read()
+        if content=='':
             parent_commit=[]
         else:
-            parent_commit=[bf.read()]
+            parent_commit=[content]
 
     if not parent_commit:
         print("No commits yet")
