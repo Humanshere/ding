@@ -7,6 +7,17 @@ import json
 
 cwd=os.getcwd()
 
+def to_repo_path(repo_root, cli_path):
+    """Convert a CLI/OS path to a repo-root-relative path with forward slashes."""
+    rel=os.path.relpath(os.path.abspath(cli_path), start=repo_root)
+    return rel.replace(os.sep, "/")
+
+def to_os_path(repo_root, repo_path):
+    """Convert a repo-root-relative forward-slash path to an OS path."""
+    if repo_path==".":
+        return repo_root
+    return os.path.join(repo_root, *repo_path.split("/"))
+
 def require_repo():
     """Return the .ding directory or print an error and return None."""
     repo_dir=find_repo(cwd)
@@ -67,37 +78,36 @@ def hash_content(content):
 def hash_object(args):
     hash_content(args.content.encode("utf-8"))
 
-#hash file and add to index
-def add_file(filename):
+#hash file and add to index (expects repo-root-relative forward-slash path)
+def add_file(repo_path):
     repo_dir=require_repo()
     if repo_dir is None:
         return
     index_file=os.path.join(repo_dir,"index.json")
     repo_root=os.path.dirname(repo_dir)
 
-    with open(filename,'rb')as inp:
+    with open(to_os_path(repo_root, repo_path),'rb')as inp:
             content=inp.read()
     hash=hash_content(content)
 
-    #load index and add/update it with relative path
+    #load index and add/update it with repo-root-relative path
     index_content={}
 
     if(os.path.exists(index_file)):
         with open(index_file,"r") as inf:
             index_content=json.load(inf)
 
-    filepath=os.path.relpath(os.path.abspath(filename), start=repo_root)
-    index_content[filepath]=hash
+    index_content[repo_path]=hash
 
     with open(index_file,"w",encoding="utf-8") as inf:
         json.dump(index_content,inf,indent=4,sort_keys=True)
 
-def add_folder(path):
+def add_folder(repo_path):
     repo_dir=require_repo()
     if repo_dir is None:
         return
     repo_root=os.path.dirname(repo_dir)
-    files = list_files_scandir(path, repo_dir=repo_dir, repo_root=repo_root)
+    files = list_files_scandir(to_os_path(repo_root, repo_path), repo_dir=repo_dir, repo_root=repo_root)
     for filename in files:
         add_file(filename)
 
@@ -106,13 +116,14 @@ def add(args):
     if repo_dir is None:
         return
     repo_root=os.path.dirname(repo_dir)
-    if not is_ancestor(repo_root,args.filename) or is_ancestor(repo_dir,args.filename) or os.path.abspath(args.filename)==os.path.abspath(repo_dir):
+    if not is_ancestor(repo_root,args.filename) or is_ancestor(repo_dir,args.filename):
         print("file or directory outside repo")
         return
+    repo_path=to_repo_path(repo_root, args.filename)
     if os.path.isfile(args.filename):
-        add_file(args.filename)
+        add_file(repo_path)
     elif os.path.isdir(args.filename):
-        add_folder(args.filename)
+        add_folder(repo_path)
     else:
         print("file does not exist")
         return
@@ -316,19 +327,19 @@ def checkout(args):
             file_content=fetch_content(file_hash)
             if file_content is None:
                 return
-            filepath=os.path.join(repo_root,filename)
+            filepath=to_os_path(repo_root,filename)
             file_parent=os.path.dirname(filepath)
             os.makedirs(file_parent,exist_ok=True)
             with open(filepath,'wb') as f:
                 f.write(file_content)
         if (filename in realtime_index) and (filename in tracked_index) and (filename not in target_index) and (realtime_index[filename]==tracked_index[filename]):
-            os.remove(os.path.join(repo_root,filename))
+            os.remove(to_os_path(repo_root,filename))
         if ((filename not in realtime_index) and (filename not in tracked_index) and (filename in target_index)):
             file_hash=target_index[filename]
             file_content=fetch_content(file_hash)
             if file_content is None:
                 return
-            filepath=os.path.join(repo_root,filename)
+            filepath=to_os_path(repo_root,filename)
             file_parent=os.path.dirname(filepath)
             os.makedirs(file_parent,exist_ok=True)
             with open(filepath,'wb') as f:
@@ -441,17 +452,20 @@ def list_files_scandir(path='.', repo_dir=None, repo_root=None, ignore=None):
             return {}
     if repo_root is None:
         repo_root=os.path.dirname(repo_dir)
-    if ignore is None:
+    if ignore is None and os.path.exists(os.path.join(repo_root,".dingignore")):
         with open(os.path.join(repo_root,".dingignore"),'r')as ig:
-            ignore=[line.strip() for line in ig if line.strip()]
+            ignore=[line.strip().replace("\\", "/").rstrip("/") for line in ig if line.strip()]
     files={}
+    if ignore is None:
+        ignore=[]
     with os.scandir(path) as entries:
         for entry in entries:
-            if entry.is_file(follow_symlinks=False) and os.path.relpath(entry.path, repo_root) not in ignore:
+            rel_path=to_repo_path(repo_root, entry.path)
+            if entry.is_file(follow_symlinks=False) and rel_path not in ignore:
                 with open(entry,'rb')as en:
                     hash=hashlib.sha1(en.read()).hexdigest()
-                files[os.path.relpath(entry.path, repo_root)]=hash
-            elif entry.is_dir(follow_symlinks=False) and os.path.abspath(entry.path) != os.path.abspath(repo_dir) and os.path.relpath(entry.path, repo_root) not in ignore:
+                files[rel_path]=hash
+            elif entry.is_dir(follow_symlinks=False) and os.path.abspath(entry.path) != os.path.abspath(repo_dir) and rel_path not in ignore:
                 files|=(list_files_scandir(entry.path, repo_dir=repo_dir, repo_root=repo_root,ignore=ignore))
     return files
 
