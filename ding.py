@@ -36,6 +36,9 @@ def init_repo(args):
         heads_dir=os.path.join(refs_dir,"heads")
         os.mkdir(heads_dir)
         main_branch=os.path.join(heads_dir,"main")
+        index_file=os.path.join(".ding","index.json")
+        with open(index_file, "w", encoding="utf-8") as f:
+            json.dump({}, f)
         with open(main_branch,'w'):pass
         HEAD_pointer=os.path.join(".ding","HEAD")
         with open(HEAD_pointer,"w") as head:
@@ -111,19 +114,47 @@ def add_folder(repo_path):
     for filename in files:
         add_file(filename)
 
+    index_file=os.path.join(repo_dir,"index.json")
+    with open(index_file,"r") as inf:
+        index_content=json.load(inf)
+
+    deletion=[]
+    for entry in index_content:
+        if entry not in files and is_ancestor(repo_path,entry):
+            deletion.append(entry)
+
+    for entry in deletion:
+        index_content.pop(entry)
+
+    with open(index_file,"w") as inf:
+        json.dump(index_content,inf,indent=4,sort_keys=True)
+
 def add(args):
     repo_dir=require_repo()
     if repo_dir is None:
         return
     repo_root=os.path.dirname(repo_dir)
-    if not is_ancestor(repo_root,args.filename) or is_ancestor(repo_dir,args.filename):
+    repo_path=to_repo_path(repo_root, args.filename)
+    if repo_path == ".." or repo_path.startswith("../") or is_ancestor(".ding", repo_path):
         print("file or directory outside repo")
         return
-    repo_path=to_repo_path(repo_root, args.filename)
+    index_file=os.path.join(repo_dir,"index.json")
+    with open(index_file,"r") as inf:
+        index_content=json.load(inf)
     if os.path.isfile(args.filename):
         add_file(repo_path)
     elif os.path.isdir(args.filename):
         add_folder(repo_path)
+    elif any(is_ancestor(repo_path, entry) for entry in index_content):
+        deletion=[]
+        for entry in index_content:
+            if is_ancestor(repo_path, entry):
+                deletion.append(entry)
+        for entry in deletion:
+            index_content.pop(entry)
+        with open(index_file, "w", encoding="utf-8") as f:
+            json.dump(index_content, f, indent=4, sort_keys=True)
+
     else:
         print("file does not exist")
         return
@@ -470,10 +501,10 @@ def list_files_scandir(path='.', repo_dir=None, repo_root=None, ignore=None):
     return files
 
 def is_ancestor(parent, child):
-    parent = os.path.abspath(parent)
-    child = os.path.abspath(child)
+    if parent == ".":
+        return True
 
-    return os.path.commonpath([parent, child]) == parent
+    return child == parent or child.startswith(parent + "/")
 
 #cli parser
 parser=argparse.ArgumentParser(description='A simple vcs project')
