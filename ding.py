@@ -1,4 +1,5 @@
 import argparse
+from collections import deque
 from datetime import datetime
 import hashlib
 import os
@@ -6,6 +7,33 @@ import compression.zstd as zstd
 import json
 
 cwd=os.getcwd()
+
+def write_index(index_path,content):
+    try:
+        with open(index_path+".lock", "x", encoding="utf-8") as f:
+            json.dump(content,f,indent=4,sort_keys=True)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(index_path+".tmp",index_path)
+    except FileExistsError:
+        print("Another process seems to be running; if not, remove "+index_path+".lock manually.")
+
+def write_binary(repo_path,content):
+    with open(repo_path+".tmp", "wb") as f:
+        f.write(content)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(repo_path+".tmp",repo_path)
+
+def write_text(repo_path,content):
+    try:
+        with open(repo_path+".lock", "x") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(repo_path+".tmp",repo_path)
+    except FileExistsError:
+        print("Another process seems to be running; if not, remove "+index_path+".lock manually.")
 
 def to_repo_path(repo_root, cli_path):
     """Convert a CLI/OS path to a repo-root-relative path with forward slashes."""
@@ -42,12 +70,10 @@ def init_repo(args):
         os.mkdir(heads_dir)
         main_branch=os.path.join(heads_dir,"main")
         index_file=os.path.join(".ding","index.json")
-        with open(index_file, "w", encoding="utf-8") as f:
-            json.dump({}, f)
+        write_index(index_file,{})
         with open(main_branch,'w'):pass
         HEAD_pointer=os.path.join(".ding","HEAD")
-        with open(HEAD_pointer,"w") as head:
-            head.write("ref: refs/heads/main")
+        write_text(HEAD_pointer,"ref: refs/heads/main")
         print(".ding created!")
     except FileExistsError:
         print("Directory already exists.")
@@ -72,19 +98,14 @@ def hash_content(content):
     hash=hashlib.sha1(content).hexdigest()
     hash_file=os.path.join(object_dir,hash)
     if os.path.exists(hash_file):
-        print(hash)
         return hash
     compressed=zstd.compress(content)
-
-    with open(hash_file,"wb") as out:
-        out.write(compressed)
-
-    print(hash)
+    write_binary(hash_file,compressed)
     return hash
 
 #cli wrapper for hash content
 def hash_object(args):
-    hash_content(args.content.encode("utf-8"))
+    print(hash_content(args.content.encode("utf-8")))
 
 #hash file and add to index (expects repo-root-relative forward-slash path)
 def add_file(repo_path):
@@ -94,21 +115,20 @@ def add_file(repo_path):
     index_file=os.path.join(repo_dir,"index.json")
     repo_root=os.path.dirname(repo_dir)
 
-    with open(to_os_path(repo_root, repo_path),'rb')as inp:
-            content=inp.read()
-    hash=hash_content(content)
 
     #load index and add/update it with repo-root-relative path
     index_content={}
 
-    if(os.path.exists(index_file)):
-        with open(index_file,"r") as inf:
-            index_content=json.load(inf)
+    with open(index_file,"r") as inf:
+        index_content=json.load(inf)
 
-    index_content[repo_path]=hash
+    for file in repo_path:
+        with open(to_os_path(repo_root, file),'rb')as inp:
+                content=inp.read()
+        hash=hash_content(content)
+        index_content[file]=hash
 
-    with open(index_file,"w",encoding="utf-8") as inf:
-        json.dump(index_content,inf,indent=4,sort_keys=True)
+    write_index(index_file,index_content)
 
 def add_folder(repo_path):
     repo_dir=require_repo()
@@ -116,8 +136,7 @@ def add_folder(repo_path):
         return
     repo_root=os.path.dirname(repo_dir)
     files = list_files_scandir(to_os_path(repo_root, repo_path), repo_dir=repo_dir, repo_root=repo_root)
-    for filename in files:
-        add_file(filename)
+    add_file(files)
 
     index_file=os.path.join(repo_dir,"index.json")
     with open(index_file,"r") as inf:
@@ -131,8 +150,7 @@ def add_folder(repo_path):
     for entry in deletion:
         index_content.pop(entry)
 
-    with open(index_file,"w") as inf:
-        json.dump(index_content,inf,indent=4,sort_keys=True)
+    write_index(index_file,index_content)
 
 def add(args):
     repo_dir=require_repo()
@@ -147,7 +165,7 @@ def add(args):
     with open(index_file,"r") as inf:
         index_content=json.load(inf)
     if os.path.isfile(args.filename):
-        add_file(repo_path)
+        add_file([repo_path])
     elif os.path.isdir(args.filename):
         add_folder(repo_path)
     elif any(is_ancestor(repo_path, entry) for entry in index_content):
@@ -157,8 +175,8 @@ def add(args):
                 deletion.append(entry)
         for entry in deletion:
             index_content.pop(entry)
-        with open(index_file, "w", encoding="utf-8") as f:
-            json.dump(index_content, f, indent=4, sort_keys=True)
+        write_index(index_file,index_content)
+
 
     else:
         print("file does not exist")
@@ -213,8 +231,7 @@ def commit_changes(args):
     )
 
     if commit_hash is not None:
-        with open(branch_file,'w') as bf:
-            bf.write(commit_hash)
+        write_text(branch_file,commit_hash)
 
 #decompress and return content of hash if exists
 def fetch_content(hash):
@@ -288,8 +305,7 @@ def branch(args):
         print("Cannot create branch: no commits yet")
         return
     os.makedirs(os.path.dirname(branch_file),exist_ok=True)
-    with open(branch_file,'w') as bf:
-        bf.write(commit_hash)
+    write_text(branch_file,commit_hash)
 
 def checkout(args):
     repo_dir=require_repo()
@@ -376,7 +392,7 @@ def checkout(args):
             return
         if (filename in realtime_index) and (filename not in tracked_index):
             for target_file in target_index:
-                if target_file!=filename and (is_ancestor(filename,target_file) or is_ancestor(target_file,filename)):
+                if (is_ancestor(filename,target_file) or is_ancestor(target_file,filename)):
                     print("uncommited changes in "+ filename)
                     return
 
@@ -398,8 +414,7 @@ def checkout(args):
             filepath=to_os_path(repo_root,filename)
             file_parent=os.path.dirname(filepath)
             os.makedirs(file_parent,exist_ok=True)
-            with open(filepath,'wb') as f:
-                f.write(file_content)
+            write_binary(filepath,file_content)
         if ((filename not in realtime_index) and (filename not in tracked_index) and (filename in target_index)):
             file_hash=target_index[filename]
             file_content=fetch_content(file_hash)
@@ -408,16 +423,14 @@ def checkout(args):
             filepath=to_os_path(repo_root,filename)
             file_parent=os.path.dirname(filepath)
             os.makedirs(file_parent,exist_ok=True)
-            with open(filepath,'wb') as f:
-                f.write(file_content)
+            write_binary(filepath,file_content)
 
 
 
-    with open(index_file,"w",encoding="utf-8") as inf:
-        json.dump(target_index,inf,indent=4,sort_keys=True)
 
-    with open(os.path.join(repo_dir,"HEAD"),"w") as head:
-        head.write("ref: refs/heads/"+args.branch_name)
+    write_index(index_file,target_index)
+
+    write_text(os.path.join(repo_dir,"HEAD"),"ref: refs/heads/"+args.branch_name)
 
 def log(args):
     repo_dir=require_repo()
@@ -435,20 +448,25 @@ def log(args):
     if not parent_commit:
         print("No commits yet")
 
-    while parent_commit:
-        for p in parent_commit:
-            commit_content=fetch_content(p)
+    visited = set()
+    q = deque(parent_commit)
+    while q:
+        p = q.popleft()
+        if p in visited:
+            continue
+        visited.add(p)
+        commit_content = fetch_content(p)
+        if commit_content is None:
+            return
+        print(f"commit : {p}")
+        commit_content = json.loads(commit_content.decode())
+        for entry, val in commit_content.items():
+            print(f"{entry} : {val}")
+        print()
+        for nbr in commit_content["parent"]:
+            if nbr not in visited:
+                q.append(nbr)
 
-            if commit_content is None:
-                return
-
-            commit_content=json.loads(commit_content.decode())
-            # for key in commit_content:
-            for entry in commit_content:
-                print(entry+" : ",end='')
-                print(commit_content[entry])
-            print()
-            parent_commit=commit_content["parent"]
 
 
 def status(args):
