@@ -1,52 +1,81 @@
 import argparse
-import data
+import os
 
-parser = argparse.ArgumentParser(
-    prog="ding",
-    description="A simple version control system written in Python"
+from data import (
+    add,
+    branch,
+    cat_file,
+    checkout,
+    commit_changes,
+    find_repo,
+    hash_object,
+    init_repo,
+    log,
+    repo_lock,
+    status,
 )
-subparser = parser.add_subparsers()
 
-init_parser = subparser.add_parser("init", help="Initialize a new empty repository")
-init_parser.add_argument("directory", default=".", nargs="?", help="Target directory (default: current)")
-init_parser.set_defaults(func=data.init)
 
-hash_object_parser = subparser.add_parser("hash-object", help="Hash a file and store it in objects")
-hash_object_parser.add_argument("file", help="File to hash")
-hash_object_parser.set_defaults(func=data.hash_object)
+def build_parser():
+    parser = argparse.ArgumentParser(description="A simple vcs project")
+    subparsers = parser.add_subparsers(dest="command", help="Available commands")
 
-add_parser = subparser.add_parser("add", help="Add file to staging area")
-add_parser.add_argument("file", help="File to stage")
-add_parser.set_defaults(func=data.add)
+    init_parser = subparsers.add_parser("init", help="Initialize the repo")
+    init_parser.set_defaults(func=init_repo)
 
-cat_file_parser = subparser.add_parser("cat-file", help="Print object content from its ID")
-cat_file_parser.add_argument("oid", help="Object ID")
-cat_file_parser.set_defaults(func=data.cat_file)
+    add_parser = subparsers.add_parser("add", help="add a file to objects")
+    add_parser.add_argument("filename", type=str, help="Name of the file to be added")
+    add_parser.set_defaults(func=add)
 
-write_tree_parser = subparser.add_parser("write-tree", help="Create tree object from staging area")
-write_tree_parser.set_defaults(func=data.write_tree)
+    commit_parser = subparsers.add_parser("commit", help="commit changes")
+    commit_parser.add_argument("-m", "--message", type=str, required=True, help="message to go with commit")
+    commit_parser.set_defaults(func=commit_changes)
 
-commit_parser = subparser.add_parser("commit", help="Commit staged changes")
-commit_parser.add_argument("-m", "--message", required=True, help="Commit message")
-commit_parser.set_defaults(func=data.commit)
+    hash_object_parser = subparsers.add_parser("hash-object", help="hash content to objects")
+    hash_object_parser.add_argument("content", type=str, help="content to be added")
+    hash_object_parser.set_defaults(func=hash_object)
 
-log_parser = subparser.add_parser("log", help="Show commit history")
-log_parser.set_defaults(func=data.log)
+    cat_file_parser = subparsers.add_parser("cat-file", help="print contents from hash")
+    cat_file_parser.add_argument("hash", type=str, help="hash for the content to fetch")
+    cat_file_parser.set_defaults(func=cat_file)
 
-branch_parser = subparser.add_parser("branch", help="Create a new branch")
-branch_parser.add_argument("branch_name", help="Name of new branch")
-branch_parser.set_defaults(func=data.branch)
+    branch_parser = subparsers.add_parser("branch", help="create a branch")
+    branch_parser.add_argument("branch_name", type=str, help="name of the branch to be created")
+    branch_parser.set_defaults(func=branch)
 
-checkout_parser = subparser.add_parser("checkout", help="Switch branches")
-checkout_parser.add_argument("branch_name", help="Branch name to switch to")
-checkout_parser.set_defaults(func=data.checkout)
+    checkout_parser = subparsers.add_parser("checkout", help="switch to a branch")
+    checkout_parser.add_argument("branch_name", type=str, help="branch to be switched to")
+    checkout_parser.set_defaults(func=checkout)
+
+    log_parser = subparsers.add_parser("log", help="show commit logs")
+    log_parser.set_defaults(func=log)
+
+    status_parser = subparsers.add_parser("status", help="shows working tree status")
+    status_parser.set_defaults(func=status)
+
+    return parser
+
+
+def run_command(args):
+    if args.command == "init":
+        args.func(args)
+        return
+
+    repo_dir = find_repo(os.getcwd())
+
+    if repo_dir is None:
+        print("initialize repo first")
+        return
+
+    with repo_lock(repo_dir):
+        args.func(args)
 
 
 def main():
+    parser = build_parser()
     args = parser.parse_args()
-
     if hasattr(args, "func"):
-        args.func(args)
+        run_command(args)
     else:
         parser.print_help()
 

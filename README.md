@@ -1,91 +1,67 @@
-# Ding - Version Control System
+# ding
 
-A robust, content-addressable version control system built from scratch in Python. 
+A lightweight, Git-inspired version control system written in Python using SHA-1 content addressing, Zstandard (`compression.zstd`) compression, and JSON-backed trees.
 
-While simple on the surface, Ding's underlying engine implements advanced version control mechanics including ACID-compliant database operations, memory-efficient streaming for large binaries, and algorithmic tree-diffing.
+## Requirements
 
-## Features
+- **Python 3.14+** (uses the standard library `compression.zstd` module)
 
-* **Repository Management:** Initialize repositories and track changes across branches.
-* **Content Hashing:** Store file snapshots using SHA-1 hashing and `zstd` compression.
-* **Large File Streaming:** Memory-safe chunk streaming handles massive binary files (videos, images) without Out-Of-Memory (OOM) crashes.
-* **ACID Compliance:** Atomic file swaps and crash-safe process locks prevent repository corruption during concurrent operations.
-* **Smart Checkout:** Tree-diffing algorithms compare branches and surgically update only the exact files that changed, minimizing disk I/O.
-* **Staging Area:** Add specific files or recursively add entire directories, automatically detecting new, modified, and deleted files.
-* **History Tracking:** Create commits that link to parents to form a cryptographic history graph (DAG).
+## Setup
 
-## Installation
-
-Ensure you have Python installed. It is recommended to install this project inside a virtual environment.
-
-1. Clone or download this repository.
-2. Navigate to the root folder of the project in your terminal.
-3. Create a virtual environment:
-```bash
-python -m venv venv
-
-```
-
-4. Activate the virtual environment:
-
-* **On Windows:**
-
-```bash
-venv\Scripts\activate
-
-```
-
-* **On macOS/Linux:**
-
-```bash
-source venv/bin/activate
-
-```
-
-5. Install the CLI tool using pip:
+Clone the repository and install `ding` in editable mode:
 
 ```bash
 pip install -e .
-
 ```
 
-You can now use the `ding` command from any directory on your computer, as long as this virtual environment remains active. All pathing is automatically resolved to the repository root.
-
-## Available Commands
-
-### High-level Commands
-
-* `ding init [directory]` - Initialize a new empty repository (creates the `.ding` hidden folder).
-* `ding add <path>` - Hash a file or recursively hash a directory (e.g., `ding add .`) and update the staging index. Automatically handles file deletions.
-* `ding commit -m "<message>"` - Snapshot the staging area and record a new commit.
-* `ding log` - Traverse and print the commit history for the current branch.
-* `ding branch <branch_name>` - Create a new branch pointing to the current commit.
-* `ding checkout <branch_name>` - Switch branches. Uses tree-diffing to efficiently update the working directory and clean up zombie folders.
-
-### Low-level Commands
-
-* `ding hash-object <file>` - Hash a file, compress it, and safely store it in the object database.
-* `ding cat-file <oid>` - Decompress and print the contents of a stored object.
-* `ding write-tree` - Create a Merkle tree object from the current index.
-
-## Example Workflow
+This registers the `ding` CLI command via `setup.py`. You can also run it directly without installing:
 
 ```bash
-# Initialize a new repository
-ding init
-
-# Create files and add everything to the staging area
-echo "print('hello world')" > script.py
-ding add .
-
-# Commit the changes
-ding commit -m "Initial commit"
-
-# Check the history
-ding log
-
-# Create a new branch and switch to it
-ding branch feature-test
-ding checkout feature-test
-
+python3 ding.py --help
 ```
+
+## Main Features & Commands
+
+- **Initialize a repository**
+  ```bash
+  ding init
+  ```
+  Creates a `.ding` directory with object storage, refs (`main`), and `index.json`.
+
+- **Stage files or directories**
+  ```bash
+  ding add <file_or_dir>
+  ```
+  Streams and compresses files into `.ding/objects/`, updates `index.json` with repo-root-relative paths, stages deletions, and respects `.dingignore`.
+
+- **Check working tree status**
+  ```bash
+  ding status
+  ```
+  Shows staged changes (`[add]`, `[modified]`, `[remove]`) and untracked/working-tree differences.
+
+- **Commit changes**
+  ```bash
+  ding commit -m "your message"
+  ```
+  Hashes the current index as a tree and records a commit on the active branch.
+
+- **View commit history**
+  ```bash
+  ding log
+  ```
+  Displays commits reachable from the current `HEAD`.
+
+- **Branch & switch**
+  ```bash
+  ding branch <branch_name>
+  ding checkout <branch_name>
+  ```
+  Creates branches and switches between them with checks for staged changes, uncommitted edits/deletions, empty directory cleanup, and file/directory collisions.
+
+- **Inspect objects**
+  ```bash
+  ding hash-object "<content>"
+  ding cat-file <hash>
+  ```
+  Store or print raw compressed objects by SHA-1 hash.
