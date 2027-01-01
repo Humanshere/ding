@@ -62,26 +62,78 @@ def repo_lock(repo_dir):
             finally:
                 fcntl.flock(f.fileno(), fcntl.LOCK_UN)
 
+def _atomic_write(path, mode, write_fn):
+    tmp_path=path+".tmp"
+    try:
+        kwargs={"encoding":"utf-8"} if "b" not in mode else {}
+        with open(tmp_path, mode, **kwargs) as f:
+            write_fn(f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
+
 def write_index(index_path,content):
-    with open(index_path+".tmp", "w", encoding="utf-8") as f:
-        json.dump(content,f,indent=4,sort_keys=True)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(index_path+".tmp",index_path)
+    _atomic_write(index_path, "w", lambda f: json.dump(content,f,indent=4,sort_keys=True))
 
 def write_binary(repo_path,content):
-    with open(repo_path+".tmp", "wb") as f:
-        f.write(content)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(repo_path+".tmp",repo_path)
+    _atomic_write(repo_path, "wb", lambda f: f.write(content))
 
 def write_text(repo_path,content):
-    with open(repo_path+".tmp", "w") as f:
-        f.write(content)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(repo_path+".tmp",repo_path)
+    _atomic_write(repo_path, "w", lambda f: f.write(content))
+
+def load_index(repo_dir):
+    index_file=os.path.join(repo_dir,"index.json")
+    if os.path.exists(index_file):
+        with open(index_file,"r") as inf:
+            return json.load(inf)
+    return {}
+
+def load_ignore(repo_root):
+    ignore_file=os.path.join(repo_root,".dingignore")
+    if os.path.exists(ignore_file):
+        with open(ignore_file,"r") as ig:
+            return [line.strip().replace("\\","/").rstrip("/") for line in ig if line.strip()]
+    return []
+
+def sha1_file(filepath):
+    hasher=hashlib.sha1()
+    with open(filepath,"rb") as f:
+        while True:
+            chunk=f.read(4096)
+            if not chunk:
+                break
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+def get_tracked_index(repo_dir):
+    branch_file=os.path.join(repo_dir,get_head_branch(repo_dir))
+    if not os.path.exists(branch_file):
+        return {}
+    with open(branch_file,"r") as bf:
+        parent_commit=bf.read().strip()
+    if not parent_commit:
+        return {}
+    p_content=fetch_content(parent_commit)
+    if p_content is None:
+        return {}
+    p_commit=json.loads(p_content.decode("utf-8"))
+    fetched_index=fetch_content(p_commit["tree"])
+    if fetched_index is None:
+        return {}
+    return json.loads(fetched_index.decode("utf-8"))
+
+def write_object_to_worktree(repo_root, filename, file_hash):
+    file_content=fetch_content(file_hash)
+    if file_content is None:
+        return False
+    filepath=to_os_path(repo_root,filename)
+    os.makedirs(os.path.dirname(filepath),exist_ok=True)
+    write_binary(filepath,file_content)
+    return True
 
 def to_repo_path(repo_root, cli_path):
     """Convert a CLI/OS path to a repo-root-relative path with forward slashes."""
@@ -166,10 +218,7 @@ def add_file(repo_path):
     object_dir=os.path.join(repo_dir,"objects")
 
     #load index and add/update it with repo-root-relative path
-    index_content={}
-
-    with open(index_file,"r") as inf:
-        index_content=json.load(inf)
+    index_content=load_index(repo_dir)
 
     for file in repo_path:
         hasher = hashlib.sha1()
@@ -215,16 +264,16 @@ def add_folder(repo_path):
     if repo_dir is None:
         return
     repo_root=os.path.dirname(repo_dir)
-    files = list_files_scandir(to_os_path(repo_root, repo_path), repo_dir=repo_dir, repo_root=repo_root)
+    ignore=load_ignore(repo_root)
+    files = list_files_scandir(to_os_path(repo_root, repo_path), repo_dir=repo_dir, repo_root=repo_root, ignore=ignore)
     add_file(files)
 
     index_file=os.path.join(repo_dir,"index.json")
-    with open(index_file,"r") as inf:
-        index_content=json.load(inf)
+    index_content=load_index(repo_dir)
 
     deletion=[]
     for entry in index_content:
-        if entry not in files and is_ancestor(repo_path,entry):
+        if entry not in files and is_ancestor(repo_path,entry) and not any(is_ancestor(ig,entry) for ig in ignore):
             deletion.append(entry)
 
     for entry in deletion:
@@ -241,9 +290,12 @@ def add(args):
     if repo_path == ".." or repo_path.startswith("../") or is_ancestor(".ding", repo_path):
         print("file or directory outside repo")
         return
+    ignore=load_ignore(repo_root)
+    if any(is_ancestor(ig, repo_path) for ig in ignore):
+        print("ignored by .dingignore")
+        return
     index_file=os.path.join(repo_dir,"index.json")
-    with open(index_file,"r") as inf:
-        index_content=json.load(inf)
+    index_content=load_index(repo_dir)
     if os.path.isfile(args.filename):
         add_file([repo_path])
     elif os.path.isdir(args.filename):
@@ -425,33 +477,12 @@ def checkout(args):
 
     target_index=json.loads(target_index.decode('utf-8'))
     repo_root=os.path.dirname(repo_dir)
-
-    curr_branch_file=os.path.join(repo_dir,curr_branch)
-
-    parent_commit=None
-    if(os.path.exists(curr_branch_file)):
-        with open(curr_branch_file,'r') as bf:
-            parent_commit=bf.read().strip()
-
-    tracked_index={}
-    if parent_commit:
-        p_content = fetch_content(parent_commit)
-        if p_content is not None:
-            p_commit = json.loads(p_content.decode("utf-8"))
-            p_index = p_commit["tree"]
-            fetched_index=fetch_content(p_index)
-            if fetched_index is not None:
-                tracked_index=json.loads(fetched_index.decode("utf-8"))
-
+    tracked_index=get_tracked_index(repo_dir)
     realtime_index = list_files_scandir(repo_root, repo_dir=repo_dir, repo_root=repo_root)
 
     index_file = os.path.join(repo_dir, "index.json")
-
     if os.path.exists(index_file):
-        with open(index_file, "r") as f:
-            staged_index = json.load(f)
-
-        if staged_index != tracked_index:
+        if load_index(repo_dir) != tracked_index:
             print("Staged changes present. Commit or discard them first.")
             return
 
@@ -472,9 +503,16 @@ def checkout(args):
             return
         if (filename in realtime_index) and (filename not in tracked_index):
             for target_file in target_index:
-                if (is_ancestor(filename,target_file) or is_ancestor(target_file,filename)):
+                if target_file!=filename and (is_ancestor(filename,target_file) or is_ancestor(target_file,filename)):
                     print("uncommited changes in "+ filename)
                     return
+
+    # Verify all target objects exist before mutating the working tree
+    object_dir=os.path.join(repo_dir,"objects")
+    for filename, file_hash in target_index.items():
+        if not os.path.isfile(os.path.join(object_dir, file_hash)):
+            print("Object does not exist")
+            return
 
     # Remove deleted files first (and prune empty dirs) so file/directory collisions don't fail on write
     for filename in union:
@@ -485,25 +523,13 @@ def checkout(args):
 
     for filename in union:
         if (filename in realtime_index) and (filename in tracked_index) and (filename in target_index) and (realtime_index[filename]==tracked_index[filename]):
-            file_hash=target_index[filename]
-            if file_hash==realtime_index[filename]:
+            if target_index[filename]==realtime_index[filename]:
                 continue
-            file_content=fetch_content(file_hash)
-            if file_content is None:
+            if not write_object_to_worktree(repo_root, filename, target_index[filename]):
                 return
-            filepath=to_os_path(repo_root,filename)
-            file_parent=os.path.dirname(filepath)
-            os.makedirs(file_parent,exist_ok=True)
-            write_binary(filepath,file_content)
         if ((filename not in realtime_index) and (filename not in tracked_index) and (filename in target_index)):
-            file_hash=target_index[filename]
-            file_content=fetch_content(file_hash)
-            if file_content is None:
+            if not write_object_to_worktree(repo_root, filename, target_index[filename]):
                 return
-            filepath=to_os_path(repo_root,filename)
-            file_parent=os.path.dirname(filepath)
-            os.makedirs(file_parent,exist_ok=True)
-            write_binary(filepath,file_content)
 
 
 
@@ -554,52 +580,31 @@ def status(args):
     if repo_dir is None:
         return
     repo_root=os.path.dirname(repo_dir)
-    branch_file=os.path.join(repo_dir,get_head_branch(repo_dir))
-
-    parent_commit=None
-    if(os.path.exists(branch_file)):
-        with open(branch_file,'r') as bf:
-            parent_commit=bf.read().strip()
-
-    tracked_index={}
-    if parent_commit:
-        p_content = fetch_content(parent_commit)
-        if p_content is not None:
-            p_commit = json.loads(p_content.decode("utf-8"))
-            p_index = p_commit["tree"]
-            fetched_index=fetch_content(p_index)
-            if fetched_index is not None:
-                tracked_index=json.loads(fetched_index.decode("utf-8"))
-
+    tracked_index=get_tracked_index(repo_dir)
     realtime_index = list_files_scandir(repo_root, repo_dir=repo_dir, repo_root=repo_root)
+    staged_index=load_index(repo_dir)
 
-    index_file = os.path.join(repo_dir, "index.json")
+    if staged_index != tracked_index:
+        union = sorted(set().union(tracked_index.keys(), staged_index.keys()))
+        print("Changes staged but not committed:")
+        for filename in union:
+            if ((filename in tracked_index) and (filename in staged_index) and (tracked_index[filename]!=staged_index[filename])):
+                print("[modified] "+filename)
+            if (filename in tracked_index) and (filename not in staged_index):
+                print("[remove] "+filename)
+            if (filename not in tracked_index) and (filename in staged_index):
+                print("[add] "+filename)
 
-    if os.path.exists(index_file):
-        with open(index_file, "r") as f:
-            staged_index = json.load(f)
-
-        if staged_index != tracked_index:
-            union = list(set().union(tracked_index.keys(), staged_index.keys()))
-            print("Changes staged but not committed:")
-            for filename in union:
-                if ((filename in tracked_index) and (filename in staged_index) and (tracked_index[filename]!=staged_index[filename])):
-                    print("[modified] "+filename)
-                if (filename in tracked_index) and (filename not in staged_index):
-                    print("[remove] "+filename)
-                if (filename not in tracked_index) and (filename in staged_index):
-                    print("[add] "+filename)
-
-        if realtime_index!=staged_index:
-            union = list(set().union(staged_index.keys(), realtime_index))
-            print("Untracked changes:")
-            for filename in union:
-                if ((filename in staged_index) and (filename in realtime_index) and (staged_index[filename]!=realtime_index[filename])):
-                    print("[modified] "+filename)
-                if (filename in staged_index) and (filename not in realtime_index):
-                    print("[remove] "+filename)
-                if (filename not in staged_index) and (filename in realtime_index):
-                    print("[add] "+filename)
+    if realtime_index!=staged_index:
+        union = sorted(set().union(staged_index.keys(), realtime_index.keys()))
+        print("Untracked changes:")
+        for filename in union:
+            if ((filename in staged_index) and (filename in realtime_index) and (staged_index[filename]!=realtime_index[filename])):
+                print("[modified] "+filename)
+            if (filename in staged_index) and (filename not in realtime_index):
+                print("[remove] "+filename)
+            if (filename not in staged_index) and (filename in realtime_index):
+                print("[add] "+filename)
 
 
 def list_files_scandir(path='.', repo_dir=None, repo_root=None, ignore=None):
@@ -609,19 +614,14 @@ def list_files_scandir(path='.', repo_dir=None, repo_root=None, ignore=None):
             return {}
     if repo_root is None:
         repo_root=os.path.dirname(repo_dir)
-    if ignore is None and os.path.exists(os.path.join(repo_root,".dingignore")):
-        with open(os.path.join(repo_root,".dingignore"),'r')as ig:
-            ignore=[line.strip().replace("\\", "/").rstrip("/") for line in ig if line.strip()]
-    files={}
     if ignore is None:
-        ignore=[]
+        ignore=load_ignore(repo_root)
+    files={}
     with os.scandir(path) as entries:
         for entry in entries:
             rel_path=to_repo_path(repo_root, entry.path)
             if entry.is_file(follow_symlinks=False) and rel_path not in ignore:
-                with open(entry,'rb')as en:
-                    hash=hashlib.sha1(en.read()).hexdigest()
-                files[rel_path]=hash
+                files[rel_path]=sha1_file(entry.path)
             elif entry.is_dir(follow_symlinks=False) and os.path.abspath(entry.path) != os.path.abspath(repo_dir) and rel_path not in ignore:
                 files|=(list_files_scandir(entry.path, repo_dir=repo_dir, repo_root=repo_root,ignore=ignore))
     return files
