@@ -5,18 +5,69 @@ import hashlib
 import os
 import compression.zstd as zstd
 import json
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 cwd=os.getcwd()
 
+@contextmanager
+def repo_lock(repo_dir):
+    lock_path = os.path.join(repo_dir, "repo.lock")
+
+    with open(lock_path, "a+b") as f:
+
+        if os.name == "nt":
+            # Windows: lock the first byte of the file
+            f.seek(0, os.SEEK_END)
+            if f.tell() == 0:
+                f.write(b"\0")
+                f.flush()
+
+            # Wait until the lock becomes available
+            while True:
+                try:
+                    f.seek(0)
+                    msvcrt.locking(
+                        f.fileno(),
+                        msvcrt.LK_NBLCK,
+                        1
+                    )
+                    break
+                except OSError:
+                    time.sleep(0.1)
+
+            try:
+                yield
+            finally:
+                f.seek(0)
+                msvcrt.locking(
+                    f.fileno(),
+                    msvcrt.LK_UNLCK,
+                    1
+                )
+
+        else:
+            # Linux/macOS
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+
+            try:
+                yield
+            finally:
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
 def write_index(index_path,content):
-    try:
-        with open(index_path+".lock", "x", encoding="utf-8") as f:
-            json.dump(content,f,indent=4,sort_keys=True)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(index_path+".tmp",index_path)
-    except FileExistsError:
-        print("Another process seems to be running; if not, remove "+index_path+".lock manually.")
+    with open(index_path+".tmp", "w", encoding="utf-8") as f:
+        json.dump(content,f,indent=4,sort_keys=True)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(index_path+".tmp",index_path)
 
 def write_binary(repo_path,content):
     with open(repo_path+".tmp", "wb") as f:
@@ -26,14 +77,11 @@ def write_binary(repo_path,content):
     os.replace(repo_path+".tmp",repo_path)
 
 def write_text(repo_path,content):
-    try:
-        with open(repo_path+".lock", "x") as f:
-            f.write(content)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(repo_path+".tmp",repo_path)
-    except FileExistsError:
-        print("Another process seems to be running; if not, remove "+index_path+".lock manually.")
+    with open(repo_path+".tmp", "w") as f:
+        f.write(content)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(repo_path+".tmp",repo_path)
 
 def to_repo_path(repo_root, cli_path):
     """Convert a CLI/OS path to a repo-root-relative path with forward slashes."""
@@ -115,6 +163,7 @@ def add_file(repo_path):
     index_file=os.path.join(repo_dir,"index.json")
     repo_root=os.path.dirname(repo_dir)
 
+    object_dir=os.path.join(repo_dir,"objects")
 
     #load index and add/update it with repo-root-relative path
     index_content={}
@@ -123,10 +172,41 @@ def add_file(repo_path):
         index_content=json.load(inf)
 
     for file in repo_path:
-        with open(to_os_path(repo_root, file),'rb')as inp:
-                content=inp.read()
-        hash=hash_content(content)
-        index_content[file]=hash
+        hasher = hashlib.sha1()
+        temp_path = None
+        try:
+            with open(to_os_path(repo_root, file), 'rb') as inp:
+                with tempfile.NamedTemporaryFile(dir=object_dir, delete=False) as temp:
+                    temp_path = temp.name
+                    compressor = zstd.ZstdCompressor()
+                    while True:
+                        chunk = inp.read(4096)
+                        if not chunk:
+                            break
+                        hasher.update(chunk)
+                        compressed_chunk = compressor.compress(chunk)
+                        if compressed_chunk:
+                            temp.write(compressed_chunk)
+                    final_chunk = compressor.flush()
+                    if final_chunk:
+                        temp.write(final_chunk)
+                    temp.flush()
+                    os.fsync(temp.fileno())
+
+            file_hash = hasher.hexdigest()
+            hash_file = os.path.join(object_dir, file_hash)
+
+            if os.path.exists(hash_file):
+                os.remove(temp_path)
+            else:
+                os.replace(temp_path, hash_file)
+            temp_path = None
+        except Exception:
+            if temp_path and os.path.exists(temp_path):
+                os.remove(temp_path)
+            raise
+
+        index_content[file] = file_hash
 
     write_index(index_file,index_content)
 
@@ -589,7 +669,22 @@ log_parser.set_defaults(func=log)
 status_parser=subparsers.add_parser("status",help='shows working tree status')
 status_parser.set_defaults(func=status)
 
-args=parser.parse_args()
+args = parser.parse_args()
 
-if hasattr(args,'func'):
-    args.func(args)
+def run_command(args):
+    if args.command == "init":
+        args.func(args)
+        return
+
+    repo_dir = find_repo(cwd)
+
+    if repo_dir is None:
+        print("initialize repo first")
+        return
+
+    with repo_lock(repo_dir):
+        args.func(args)
+
+
+if hasattr(args, 'func'):
+    run_command(args)
